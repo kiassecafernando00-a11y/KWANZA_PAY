@@ -1,0 +1,239 @@
+generator client {
+  provider = "prisma-client-js"
+  engineType = "library"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Currency {
+  AOA
+  USD
+  EUR
+}
+
+enum TransactionType {
+  DEPOSIT
+  WITHDRAWAL
+  TRANSFER
+  EXCHANGE
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum KYCStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum CardBrand {
+  VISA
+  MASTERCARD
+}
+
+enum CardType {
+  VIRTUAL
+  PHYSICAL
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  phoneNumber   String    @unique // Critical for Angola
+  passwordHash  String
+  transactionPin String?  // 4-digit PIN (Hashed)
+  avatarUrl     String?
+  role          UserRole  @default(USER)
+  kycStatus     KYCStatus @default(PENDING)
+  
+  settings      Json?     // Stores { notifications: { email: true, push: true }, theme: 'dark' }
+
+  twoFactorSecret String? // Stores the TOTP secret
+  twoFactorEnabled Boolean @default(false)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  wallets       Wallet[]
+  documents     KYCDocument[]
+  auditLogs     AuditLog[]
+  supportChats  SupportChat[]
+}
+
+model Wallet {
+  id        String   @id @default(cuid())
+  userId    String
+  currency  Currency @default(AOA)
+  balance   Decimal  @default(0.00) @db.Decimal(19, 4)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  user         User          @relation(fields: [userId], references: [id])
+  transactions Transaction[] // Relation to transactions where this wallet is the source/destination
+  cards        VirtualCard[]
+}
+
+model Transaction {
+  id              String            @id @default(cuid())
+  walletId        String
+  type            TransactionType
+  amount          Decimal           @db.Decimal(19, 4)
+  currency        Currency
+  status          TransactionStatus @default(PENDING)
+  reference       String?           // For Multicaixa or External Ref
+  description     String?
+  metadata        Json?             // Flexible metadata
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  wallet    Wallet   @relation(fields: [walletId], references: [id])
+  auditLogs AuditLog[]
+
+  hash      String?           // SHA-256 Integrity Hash
+
+  @@index([walletId, status])
+  @@index([createdAt])
+  @@index([type, status])
+}
+
+model KYCDocument {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // BI, PASSPORT, ADDRESS
+  url       String
+  status    String   @default("PENDING")
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model ExchangeRate {
+  id        String   @id @default(cuid())
+  from      Currency
+  to        Currency
+  rate      Decimal  @db.Decimal(19, 4)
+  createdAt DateTime @default(now())
+}
+
+model VirtualCard {
+  id          String    @id @default(cuid())
+  walletId    String
+  brand       CardBrand @default(VISA)
+  type        CardType  @default(VIRTUAL)
+  
+  cardNumber  String    @unique // Encrypt in real app
+  cvv         String    // Encrypt in real app
+  expiryMonth Int
+  expiryYear  Int
+  
+  label       String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+
+  wallet      Wallet    @relation(fields: [walletId], references: [id])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String   // LOGIN, TRANSFER, WITHDRAW, KYC_VERIFY, etc.
+  targetId  String?  // ID of the object affected (TransactionID, WalletID)
+  details   Json?    // Snapshot of change or metadata
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id])
+
+  transactionId String?
+  transaction   Transaction? @relation(fields: [transactionId], references: [id])
+}
+
+model SystemConfig {
+  id                String   @id @default(cuid())
+  
+  // Platform Identity
+  platformName      String   @default("KwanzaPay")
+  supportEmail      String   @default("suporte@kwanzapay.ao")
+
+  // Fees (%)
+  depositFee        Decimal  @default(0.0) @db.Decimal(5, 2)
+  withdrawalFee     Decimal  @default(1.0) @db.Decimal(5, 2)
+  transferFee       Decimal  @default(0.5) @db.Decimal(5, 2)
+
+  // Limits
+  minWithdrawal     Decimal  @default(500.00) @db.Decimal(19, 4)
+  maxDailyTransfer  Decimal  @default(1000000.00) @db.Decimal(19, 4)
+
+  // System Control
+  maintenanceMode   Boolean  @default(false)
+  allowNewRegistrations Boolean @default(true)
+
+  // Footer & Socials
+  footerAddress     String   @default("Luanda, Angola")
+  footerPhone       String   @default("+244 923 000 000")
+  facebookUrl       String?
+  instagramUrl      String?
+  linkedinUrl       String?
+  
+  updatedAt         DateTime @updatedAt
+}
+
+model Banner {
+  id        String   @id @default(cuid())
+  imageUrl  String
+  title     String?
+  link      String?
+  position  Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Announcement {
+  id        String   @id @default(cuid())
+  text      String
+  type      String   @default("INFO") // INFO, WARNING, PROMO
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum ChatStatus {
+  OPEN
+  CLOSED
+}
+
+model SupportChat {
+  id        String           @id @default(cuid())
+  visitorId String?          // For non-logged users
+  userId    String?
+  user      User?            @relation(fields: [userId], references: [id])
+  status    ChatStatus       @default(OPEN)
+  messages  SupportMessage[]
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+}
+
+model SupportMessage {
+  id        String      @id @default(cuid())
+  chatId    String
+  chat      SupportChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sender    String      // USER, ADMIN
+  content   String
+  read      Boolean     @default(false)
+  createdAt DateTime    @default(now())
+}
